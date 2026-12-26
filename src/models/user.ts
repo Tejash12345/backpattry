@@ -21,6 +21,7 @@ const userSchema = new mongoose.Schema({
   country: {
     type: String,
   },
+  favourites: [{ type: mongoose.Schema.Types.ObjectId, ref: "Restaurant" }],
 });
 
 const User = mongoose.model("User", userSchema);

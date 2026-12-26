@@ -7,6 +7,7 @@ import { v2 as cloudinary } from "cloudinary";
 import myRestaurantRoute from "./routes/MyRestaurantRoute";
 import restaurantRoute from "./routes/RestaurantRoute";
 import orderRoute from "./routes/OrderRoute";
+import aiRoute from "./routes/AiRoute";
 import { env, frontendUrl, missingEnv, requireEnv } from "./config/env";
 import { pingDatabase, requireDatabase } from "./config/db";
 
@@ -54,6 +55,7 @@ app.use("/api/my/user", myUserRoute);
 app.use("/api/my/restaurant", myRestaurantRoute);
 app.use("/api/restaurant", restaurantRoute);
 app.use("/api/order", orderRoute);
+app.use("/api/ai", aiRoute);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ message: "Not found" });

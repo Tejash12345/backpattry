@@ -2,7 +2,12 @@ import { Request, Response } from "express";
 import mongoose from "mongoose";
 import Restaurant from "../models/restaurant";
 
-const SORT_FIELDS = ["deliveryPrice", "estimatedDeliveryTime", "lastUpdated"];
+const SORT_FIELDS: Record<string, Record<string, 1 | -1>> = {
+  deliveryPrice: { deliveryPrice: 1 },
+  estimatedDeliveryTime: { estimatedDeliveryTime: 1 },
+  lastUpdated: { lastUpdated: 1 },
+  rating: { ratingAverage: -1, ratingCount: -1 },
+};
 
 const queryString = (value: unknown) =>
   typeof value === "string" ? value.trim() : "";
@@ -28,6 +33,44 @@ const getRestaurant = async (req: Request, res: Response) => {
   } catch (error) {
     console.log(error);
     res.status(500).json({ message: "something went wrong" });
+  }
+};
+
+// How many of these restaurants each cuisine filter would leave. It counts the way the
+// filter matches: "Dosa" also finds a restaurant that lists "Masala Dosa".
+const countCuisines = (cuisineLists: string[][]) =>
+  [...new Set(cuisineLists.flat())]
+    .map((name) => {
+      const regex = containsText(name);
+      return {
+        name,
+        count: cuisineLists.filter((cuisines) =>
+          cuisines.some((cuisine) => regex.test(cuisine))
+        ).length,
+      };
+    })
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+const getCities = async (_req: Request, res: Response) => {
+  try {
+    const cities = await Restaurant.aggregate([
+      { $set: { city: { $trim: { input: "$city" } } } },
+      {
+        $group: {
+          _id: { $toLower: "$city" },
+          city: { $first: "$city" },
+          restaurants: { $sum: 1 },
+        },
+      },
+      { $sort: { restaurants: -1, _id: 1 } },
+      { $limit: 24 },
+      { $project: { _id: 0 } },
+    ]);
+
+    res.json(cities);
+  } catch (error) {
+    console.log(error);
+    res.status(500).json({ message: "Something went wrong" });
   }
 };
 
@@ -68,6 +111,7 @@ const searchRestaurant = async (req: Request, res: Response) => {
       query["$or"] = [
         { restaurantName: searchRegex },
         { cuisines: { $in: [searchRegex] } },
+        { "menuItems.name": searchRegex },
       ];
     }
 
@@ -75,8 +119,8 @@ const searchRestaurant = async (req: Request, res: Response) => {
     const skip = (page - 1) * pageSize;
 
     // _id breaks ties so a restaurant cannot repeat or vanish between pages.
-    const sort: Record<string, 1> = SORT_FIELDS.includes(sortOption)
-      ? { [sortOption]: 1, _id: 1 }
+    const sort: Record<string, 1 | -1> = Object.hasOwn(SORT_FIELDS, sortOption)
+      ? { ...SORT_FIELDS[sortOption], _id: 1 }
       : { _id: 1 };
 
     const restaurants = await Restaurant.find(query)
@@ -85,10 +129,12 @@ const searchRestaurant = async (req: Request, res: Response) => {
       .limit(pageSize)
       .lean();
 
-    const total = await Restaurant.countDocuments(query);
+    const cuisineLists = await Restaurant.find(query).select("cuisines").lean();
+    const total = cuisineLists.length;
 
     const response = {
       data: restaurants,
+      cuisines: countCuisines(cuisineLists.map(({ cuisines }) => cuisines)),
       pagination: {
         total,
         page,
@@ -104,6 +150,7 @@ const searchRestaurant = async (req: Request, res: Response) => {
 };
 
 export default {
+  getCities,
   getRestaurant,
   searchRestaurant,
 };

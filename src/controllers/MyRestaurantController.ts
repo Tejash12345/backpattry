@@ -2,7 +2,7 @@ import { Request, Response } from "express";
 import Restaurant from "../models/restaurant";
 import cloudinary from "cloudinary";
 import mongoose from "mongoose";
-import Order, { ORDER_STATUSES } from "../models/order";
+import Order, { ORDER_STATUSES, ORDER_USER_FIELDS } from "../models/order";
 
 const getMyRestaurant = async (req: Request, res: Response) => {
   try {
@@ -33,7 +33,16 @@ const createMyRestaurant = async (req: Request, res: Response) => {
 
     const imageUrl = await uploadImage(req.file);
 
-    const restaurant = new Restaurant(req.body);
+    // Named fields only: a caller must not be able to set the rating.
+    const restaurant = new Restaurant({
+      restaurantName: req.body.restaurantName,
+      city: req.body.city,
+      country: req.body.country,
+      deliveryPrice: req.body.deliveryPrice,
+      estimatedDeliveryTime: req.body.estimatedDeliveryTime,
+      cuisines: req.body.cuisines,
+      menuItems: req.body.menuItems,
+    });
     restaurant.imageUrl = imageUrl;
     restaurant.user = new mongoose.Types.ObjectId(req.userId);
     restaurant.lastUpdated = new Date();
@@ -87,8 +96,8 @@ const getMyRestaurantOrders = async (req: Request, res: Response) => {
 
     const orders = await Order.find({ restaurant: restaurant._id })
       .sort({ createdAt: -1 })
-      .populate("restaurant")
-      .populate("user");
+      .populate("restaurant", "-menuItems")
+      .populate("user", ORDER_USER_FIELDS);
 
     res.json(orders);
   } catch (error) {
@@ -121,13 +130,131 @@ const updateOrderStatus = async (req: Request, res: Response) => {
       return res.status(401).send();
     }
 
-    order.status = status;
-    await order.save();
+    if (order.status !== status) {
+      order.status = status;
+      order.statusHistory.push({ status, at: new Date() });
+      await order.save();
+    }
 
     res.status(200).json(order);
   } catch (error) {
     console.log(error);
     res.status(500).json({ message: "unable to update order status" });
+  }
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const isTimeZone = (value: unknown): value is string => {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value as string });
+    return typeof value === "string";
+  } catch {
+    return false;
+  }
+};
+
+// Sales of the last 7, 30 or 90 calendar days in the owner's time zone, from paid
+// orders only: an order has no totalAmount until Stripe confirms the payment.
+const getMyRestaurantStats = async (req: Request, res: Response) => {
+  try {
+    const restaurant = await Restaurant.findOne({ user: req.userId });
+    if (!restaurant) {
+      return res.status(404).json({ message: "restaurant not found" });
+    }
+
+    const days = [7, 30, 90].includes(Number(req.query.days))
+      ? Number(req.query.days)
+      : 7;
+    const timezone = isTimeZone(req.query.timeZone)
+      ? req.query.timeZone
+      : "Asia/Kolkata";
+
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    const daysAgo = (count: number) =>
+      new Date(Date.parse(today) - count * DAY_MS).toISOString().slice(0, 10);
+    const firstDay = daysAgo(days - 1);
+    const previousFirstDay = daysAgo(days * 2 - 1);
+
+    const [result] = await Order.aggregate([
+      {
+        $match: {
+          restaurant: restaurant._id,
+          totalAmount: { $ne: null },
+          // A day of margin covers every time zone; the exact cut is made on "day".
+          createdAt: {
+            $gte: new Date(Date.parse(previousFirstDay) - DAY_MS),
+          },
+        },
+      },
+      {
+        $set: {
+          day: {
+            $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone },
+          },
+        },
+      },
+      {
+        $facet: {
+          daily: [
+            {
+              $group: {
+                _id: "$day",
+                revenue: { $sum: "$totalAmount" },
+                orders: { $sum: 1 },
+              },
+            },
+          ],
+          topItems: [
+            { $match: { day: { $gte: firstDay } } },
+            { $unwind: "$cartItems" },
+            {
+              $group: {
+                _id: "$cartItems.menuItemId",
+                name: { $last: "$cartItems.name" },
+                quantity: { $sum: "$cartItems.quantity" },
+              },
+            },
+            { $sort: { quantity: -1, name: 1 } },
+            { $limit: 5 },
+            { $project: { _id: 0 } },
+          ],
+        },
+      },
+    ]);
+
+    type Day = { _id: string; revenue: number; orders: number };
+    const salesOn = new Map<string, Day>(
+      result.daily.map((day: Day) => [day._id, day])
+    );
+    const salesOf = (count: number, offset: number) =>
+      Array.from({ length: count }, (_, index) => {
+        const date = daysAgo(offset + count - 1 - index);
+        const { revenue = 0, orders = 0 } = salesOn.get(date) ?? {};
+        return { date, revenue, orders };
+      });
+    const totalOf = (sales: { revenue: number; orders: number }[]) => ({
+      revenue: sales.reduce((total, day) => total + day.revenue, 0),
+      orders: sales.reduce((total, day) => total + day.orders, 0),
+    });
+
+    const daily = salesOf(days, 0);
+
+    res.json({
+      days,
+      ...totalOf(daily),
+      previous: totalOf(salesOf(days, days)),
+      daily,
+      topItems: result.topItems,
+    });
+  } catch (error) {
+    console.log(error);
+    res.status(500).json({ message: "Unable to load your sales" });
   }
 };
 
@@ -143,6 +270,7 @@ const uploadImage = async (file: Express.Multer.File) => {
 
 export default {
   updateOrderStatus,
+  getMyRestaurantStats,
   getMyRestaurantOrders,
   getMyRestaurant,
   createMyRestaurant,

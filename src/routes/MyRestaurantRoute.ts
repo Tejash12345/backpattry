@@ -42,6 +42,13 @@ router.patch(
   MyRestaurantController.updateOrderStatus
 );
 
+router.get(
+  "/stats",
+  jwtCheck,
+  jwtParse,
+  MyRestaurantController.getMyRestaurantStats
+);
+
 router.get("/", jwtCheck, jwtParse, MyRestaurantController.getMyRestaurant);
 
 router.post(

@@ -28,6 +28,30 @@ export const validateMyUserRequest = [
   handleValidationErrors,
 ];
 
+export const validateReviewRequest = [
+  body("rating")
+    .isInt({ min: 1, max: 5 })
+    .withMessage("Rating must be a whole number from 1 to 5")
+    .toInt(),
+  body("comment")
+    .optional()
+    .isString()
+    .trim()
+    .isLength({ max: 500 })
+    .withMessage("Review must be 500 characters or shorter"),
+  handleValidationErrors,
+];
+
+export const validateSuggestionRequest = [
+  body("restaurantId").isString().withMessage("RestaurantId must be a string"),
+  body("request")
+    .isString()
+    .trim()
+    .isLength({ min: 3, max: 300 })
+    .withMessage("Write between 3 and 300 characters"),
+  handleValidationErrors,
+];
+
 export const validateMyRestaurantRequest = [
   body("restaurantName").notEmpty().withMessage("Restaurant name is required"),
   body("city").notEmpty().withMessage("City is required"),

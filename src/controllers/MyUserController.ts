@@ -1,4 +1,6 @@
 import { Request, Response } from "express";
+import mongoose from "mongoose";
+import Restaurant from "../models/restaurant";
 import User from "../models/user";
 
 const getCurrentUser = async (req: Request, res: Response) => {
@@ -65,8 +67,68 @@ const updateCurrentUser = async (req: Request, res: Response) => {
   }
 };
 
+const getMyFavourites = async (req: Request, res: Response) => {
+  try {
+    const user = await User.findById(req.userId);
+    const restaurants = await Restaurant.find({
+      _id: { $in: user?.favourites ?? [] },
+    })
+      .sort({ restaurantName: 1 })
+      .lean();
+
+    res.json(restaurants);
+  } catch (error) {
+    console.log(error);
+    res.status(500).json({ message: "Error fetching favourites" });
+  }
+};
+
+const addFavourite = async (req: Request, res: Response) => {
+  try {
+    const { restaurantId } = req.params;
+    const exists =
+      mongoose.isValidObjectId(restaurantId) &&
+      (await Restaurant.exists({ _id: restaurantId }));
+
+    if (!exists) {
+      return res.status(404).json({ message: "Restaurant not found" });
+    }
+
+    await User.updateOne(
+      { _id: req.userId },
+      { $addToSet: { favourites: restaurantId } }
+    );
+    res.sendStatus(204);
+  } catch (error) {
+    console.log(error);
+    res.status(500).json({ message: "Error saving favourite" });
+  }
+};
+
+const removeFavourite = async (req: Request, res: Response) => {
+  try {
+    const { restaurantId } = req.params;
+
+    if (!mongoose.isValidObjectId(restaurantId)) {
+      return res.status(404).json({ message: "Restaurant not found" });
+    }
+
+    await User.updateOne(
+      { _id: req.userId },
+      { $pull: { favourites: restaurantId } }
+    );
+    res.sendStatus(204);
+  } catch (error) {
+    console.log(error);
+    res.status(500).json({ message: "Error removing favourite" });
+  }
+};
+
 export default {
   getCurrentUser,
   createCurrentUser,
   updateCurrentUser,
+  getMyFavourites,
+  addFavourite,
+  removeFavourite,
 };

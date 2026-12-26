@@ -22,6 +22,9 @@ const restaurantSchema = new mongoose.Schema({
   cuisines: [{ type: String, required: true }],
   menuItems: [menuItemSchema],
   imageUrl: { type: String, required: true },
+  // Calculated from customer reviews. Missing until the first one.
+  ratingAverage: Number,
+  ratingCount: Number,
   lastUpdated: { type: Date, required: true },
 });
 

@@ -2,7 +2,7 @@ import Stripe from "stripe";
 import mongoose from "mongoose";
 import { Request, Response } from "express";
 import Restaurant, { MenuItemType } from "../models/restaurant";
-import Order from "../models/order";
+import Order, { ORDER_USER_FIELDS } from "../models/order";
 import { env, frontendUrl } from "../config/env";
 
 // new Stripe() throws without a key, so create the client on first use.
@@ -17,8 +17,8 @@ const getMyOrders = async (req: Request, res: Response) => {
   try {
     const orders = await Order.find({ user: req.userId })
       .sort({ createdAt: -1 })
-      .populate("restaurant")
-      .populate("user");
+      .populate("restaurant", "-menuItems")
+      .populate("user", ORDER_USER_FIELDS);
 
     res.json(orders);
   } catch (error) {
@@ -89,6 +89,7 @@ const stripeWebhookHandler = async (req: Request, res: Response) => {
       // restaurant has already progressed back to "paid".
       if (order.status === "placed") {
         order.status = "paid";
+        order.statusHistory.push({ status: "paid", at: new Date() });
       }
 
       await order.save();
@@ -147,6 +148,7 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       orderedItems.push({ menuItem, quantity: Number(cartItem.quantity) });
     }
 
+    const createdAt = new Date();
     const newOrder = new Order({
       restaurant: restaurant,
       user: req.userId,
@@ -156,8 +158,12 @@ const createCheckoutSession = async (req: Request, res: Response) => {
         menuItemId: menuItem._id.toString(),
         name: menuItem.name,
         quantity,
+        price: Math.round(menuItem.price),
       })),
-      createdAt: new Date(),
+      deliveryPrice: Math.round(restaurant.deliveryPrice),
+      estimatedDeliveryTime: restaurant.estimatedDeliveryTime,
+      statusHistory: [{ status: "placed", at: createdAt }],
+      createdAt,
     });
 
     // Catch missing delivery details before a Stripe session exists for them.

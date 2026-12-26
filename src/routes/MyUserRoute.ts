@@ -16,4 +16,23 @@ router.put(
   MyUserController.updateCurrentUser
 );
 
+router.get(
+  "/favourites",
+  jwtCheck,
+  jwtParse,
+  MyUserController.getMyFavourites
+);
+router.put(
+  "/favourites/:restaurantId",
+  jwtCheck,
+  jwtParse,
+  MyUserController.addFavourite
+);
+router.delete(
+  "/favourites/:restaurantId",
+  jwtCheck,
+  jwtParse,
+  MyUserController.removeFavourite
+);
+
 export default router;

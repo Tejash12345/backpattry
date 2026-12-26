@@ -1,6 +1,8 @@
 import express from "express";
 import { jwtCheck, jwtParse } from "../middleware/auth";
 import OrderController from "../controllers/OrderController";
+import ReviewController from "../controllers/ReviewController";
+import { validateReviewRequest } from "../middleware/validation";
 import { requireEnv } from "../config/env";
 
 const router = express.Router();
@@ -19,6 +21,14 @@ router.post(
   "/checkout/webhook",
   requireEnv("STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET"),
   OrderController.stripeWebhookHandler
+);
+
+router.put(
+  "/:orderId/review",
+  jwtCheck,
+  jwtParse,
+  validateReviewRequest,
+  ReviewController.saveReview
 );
 
 export default router;
