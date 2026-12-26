@@ -2,13 +2,20 @@ import mongoose from "mongoose";
 import { Request, Response, NextFunction } from "express";
 import { env } from "./env";
 
+// One Atlas cluster can serve several apps, so a connection string without a database
+// name gets this app's own database instead of the shared default ("test").
+const dbOptions = (uri: string) =>
+  /^mongodb(\+srv)?:\/\/[^/]+\/[^?]+/.test(uri) ? {} : { dbName: "purepattry" };
+
 // Kept for the lifetime of the function instance so warm requests share a pool.
 let connection: Promise<typeof mongoose> | null = null;
 
 const connectToDatabase = () => {
   if (!connection) {
+    const uri = env("MONGODB_CONNECTION_STRING");
     connection = mongoose
-      .connect(env("MONGODB_CONNECTION_STRING"), {
+      .connect(uri, {
+        ...dbOptions(uri),
         serverSelectionTimeoutMS: 8000,
         maxPoolSize: 10,
       })

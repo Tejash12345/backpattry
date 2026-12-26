@@ -14,6 +14,12 @@ export const REQUIRED_ENV = [
 
 export type EnvName = (typeof REQUIRED_ENV)[number];
 
+// The Vercel MongoDB Atlas integration provides MONGODB_URI. It wins, because the older
+// variable can still point at a deleted cluster.
+if (process.env.MONGODB_URI?.trim()) {
+  process.env.MONGODB_CONNECTION_STRING = process.env.MONGODB_URI;
+}
+
 export const env = (name: EnvName) => (process.env[name] || "").trim();
 
 export const missingEnv = (names: readonly EnvName[] = REQUIRED_ENV) =>
