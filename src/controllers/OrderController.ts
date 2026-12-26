@@ -42,6 +42,11 @@ type CheckoutSessionRequest = {
   restaurantId: string;
 };
 
+type OrderedItem = {
+  menuItem: MenuItemType;
+  quantity: number;
+};
+
 const stripeWebhookHandler = async (req: Request, res: Response) => {
   let event;
 
@@ -57,9 +62,20 @@ const stripeWebhookHandler = async (req: Request, res: Response) => {
     return res.status(400).send(`Webhook error: ${error.message}`);
   }
 
-  if (event.type === "checkout.session.completed") {
+  if (
+    event.type === "checkout.session.completed" ||
+    event.type === "checkout.session.async_payment_succeeded"
+  ) {
+    const session = event.data.object;
+
+    // Delayed payment methods complete checkout before the money arrives;
+    // async_payment_succeeded follows once it does.
+    if (session.payment_status === "unpaid") {
+      return res.status(200).send();
+    }
+
     try {
-      const orderId = event.data.object.metadata?.orderId;
+      const orderId = session.metadata?.orderId;
       const order = mongoose.isValidObjectId(orderId)
         ? await Order.findById(orderId)
         : null;
@@ -68,7 +84,7 @@ const stripeWebhookHandler = async (req: Request, res: Response) => {
         return res.status(404).json({ message: "Order not found" });
       }
 
-      order.totalAmount = event.data.object.amount_total;
+      order.totalAmount = session.amount_total;
       // Stripe can deliver an event more than once; do not move an order the
       // restaurant has already progressed back to "paid".
       if (order.status === "placed") {
@@ -112,18 +128,23 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "Restaurant not found" });
     }
 
-    const missingItem = cartItems.find(
-      (cartItem) =>
-        !restaurant.menuItems.some(
-          (item) => item._id.toString() === String(cartItem.menuItemId)
-        )
-    );
+    // Names and prices come from the menu; the browser only picks what and how
+    // many, so the saved order always matches what is charged.
+    const orderedItems: OrderedItem[] = [];
 
-    if (missingItem) {
-      return res.status(400).json({
-        message:
-          "An item in your cart is no longer on the menu. Please remove it and try again.",
-      });
+    for (const cartItem of cartItems) {
+      const menuItem = restaurant.menuItems.find(
+        (item) => item._id.toString() === String(cartItem.menuItemId)
+      );
+
+      if (!menuItem) {
+        return res.status(400).json({
+          message:
+            "An item in your cart is no longer on the menu. Please remove it and try again.",
+        });
+      }
+
+      orderedItems.push({ menuItem, quantity: Number(cartItem.quantity) });
     }
 
     const newOrder = new Order({
@@ -131,20 +152,22 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       user: req.userId,
       status: "placed",
       deliveryDetails: checkoutSessionRequest.deliveryDetails,
-      cartItems,
+      cartItems: orderedItems.map(({ menuItem, quantity }) => ({
+        menuItemId: menuItem._id.toString(),
+        name: menuItem.name,
+        quantity,
+      })),
       createdAt: new Date(),
     });
 
     // Catch missing delivery details before a Stripe session exists for them.
-    const invalid = newOrder.validateSync();
-    if (invalid) {
-      return res.status(400).json({ message: invalid.message });
+    try {
+      await newOrder.validate();
+    } catch (error: any) {
+      return res.status(400).json({ message: error.message });
     }
 
-    const lineItems = createLineItems(
-      checkoutSessionRequest,
-      restaurant.menuItems
-    );
+    const lineItems = createLineItems(orderedItems);
 
     const session = await createSession(
       lineItems,
@@ -165,19 +188,8 @@ const createCheckoutSession = async (req: Request, res: Response) => {
   }
 };
 
-const createLineItems = (
-  checkoutSessionRequest: CheckoutSessionRequest,
-  menuItems: MenuItemType[]
-) => {
-  const lineItems = checkoutSessionRequest.cartItems.map((cartItem) => {
-    const menuItem = menuItems.find(
-      (item) => item._id.toString() === cartItem.menuItemId.toString()
-    );
-
-    if (!menuItem) {
-      throw new Error(`Menu item not found: ${cartItem.menuItemId}`);
-    }
-
+const createLineItems = (orderedItems: OrderedItem[]) => {
+  const lineItems = orderedItems.map(({ menuItem, quantity }) => {
     const line_item: Stripe.Checkout.SessionCreateParams.LineItem = {
       price_data: {
         currency: currency(),
@@ -187,7 +199,7 @@ const createLineItems = (
           name: menuItem.name,
         },
       },
-      quantity: parseInt(cartItem.quantity),
+      quantity,
     };
 
     return line_item;
@@ -221,7 +233,7 @@ const createSession = async (
       orderId,
       restaurantId,
     },
-    success_url: `${frontendUrl()}/order-status?success=true`,
+    success_url: `${frontendUrl()}/order-status?success=true&restaurantId=${restaurantId}`,
     cancel_url: `${frontendUrl()}/detail/${restaurantId}?cancelled=true`,
   });
 

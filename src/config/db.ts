@@ -34,3 +34,19 @@ export const requireDatabase = async (
   }
   next();
 };
+
+// requireDatabase only proves the first connection worked; this proves the
+// database still answers.
+export const pingDatabase = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    await mongoose.connection.db?.admin().ping();
+  } catch (error) {
+    console.error("Database ping failed:", error);
+    return res.status(503).json({ message: "Database is unavailable" });
+  }
+  next();
+};

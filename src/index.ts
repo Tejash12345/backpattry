@@ -8,7 +8,7 @@ import myRestaurantRoute from "./routes/MyRestaurantRoute";
 import restaurantRoute from "./routes/RestaurantRoute";
 import orderRoute from "./routes/OrderRoute";
 import { env, frontendUrl, missingEnv, requireEnv } from "./config/env";
-import { requireDatabase } from "./config/db";
+import { pingDatabase, requireDatabase } from "./config/db";
 
 cloudinary.config({
   cloud_name: env("CLOUDINARY_CLOUD_NAME"),
@@ -30,13 +30,23 @@ app.get("/", (_req: Request, res: Response) => {
   res.json({ message: "PurePattry API" });
 });
 
-app.get("/health", (_req: Request, res: Response) => {
-  const missing = missingEnv();
-  res.status(missing.length ? 503 : 200).json({
-    message: missing.length ? "missing configuration" : "health OK!",
-    missingEnv: missing,
-  });
-});
+app.get(
+  "/health",
+  (_req: Request, res: Response, next: NextFunction) => {
+    const missing = missingEnv();
+    if (missing.length > 0) {
+      return res
+        .status(503)
+        .json({ message: "missing configuration", missingEnv: missing });
+    }
+    next();
+  },
+  requireDatabase,
+  pingDatabase,
+  (_req: Request, res: Response) => {
+    res.json({ message: "health OK!" });
+  }
+);
 
 app.use("/api", requireEnv("MONGODB_CONNECTION_STRING"), requireDatabase);
 
