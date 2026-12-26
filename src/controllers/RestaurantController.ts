@@ -1,9 +1,23 @@
 import { Request, Response } from "express";
+import mongoose from "mongoose";
 import Restaurant from "../models/restaurant";
+
+const SORT_FIELDS = ["deliveryPrice", "estimatedDeliveryTime", "lastUpdated"];
+
+const queryString = (value: unknown) =>
+  typeof value === "string" ? value.trim() : "";
+
+// Search text is matched literally, so "(" or "+" cannot break the query.
+const containsText = (text: string) =>
+  new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
 
 const getRestaurant = async (req: Request, res: Response) => {
   try {
     const restaurantId = req.params.restaurantId;
+
+    if (!mongoose.isValidObjectId(restaurantId)) {
+      return res.status(404).json({ message: "restaurant not found" });
+    }
 
     const restaurant = await Restaurant.findById(restaurantId);
     if (!restaurant) {
@@ -21,14 +35,14 @@ const searchRestaurant = async (req: Request, res: Response) => {
   try {
     const city = req.params.city;
 
-    const searchQuery = (req.query.searchQuery as string) || "";
-    const selectedCuisines = (req.query.selectedCuisines as string) || "";
-    const sortOption = (req.query.sortOption as string) || "lastUpdated";
-    const page = parseInt(req.query.page as string) || 1;
+    const searchQuery = queryString(req.query.searchQuery);
+    const selectedCuisines = queryString(req.query.selectedCuisines);
+    const sortOption = queryString(req.query.sortOption);
+    const page = Math.max(1, parseInt(queryString(req.query.page)) || 1);
 
     let query: any = {};
 
-    query["city"] = new RegExp(city, "i");
+    query["city"] = containsText(city);
     const cityCheck = await Restaurant.countDocuments(query);
     if (cityCheck === 0) {
       return res.status(404).json({
@@ -44,13 +58,13 @@ const searchRestaurant = async (req: Request, res: Response) => {
     if (selectedCuisines) {
       const cuisinesArray = selectedCuisines
         .split(",")
-        .map((cuisine) => new RegExp(cuisine, "i"));
+        .map((cuisine) => containsText(cuisine));
 
       query["cuisines"] = { $all: cuisinesArray };
     }
 
     if (searchQuery) {
-      const searchRegex = new RegExp(searchQuery, "i");
+      const searchRegex = containsText(searchQuery);
       query["$or"] = [
         { restaurantName: searchRegex },
         { cuisines: { $in: [searchRegex] } },
@@ -60,9 +74,13 @@ const searchRestaurant = async (req: Request, res: Response) => {
     const pageSize = 10;
     const skip = (page - 1) * pageSize;
 
-    // sortOption = "lastUpdated"
+    // _id breaks ties so a restaurant cannot repeat or vanish between pages.
+    const sort: Record<string, 1> = SORT_FIELDS.includes(sortOption)
+      ? { [sortOption]: 1, _id: 1 }
+      : { _id: 1 };
+
     const restaurants = await Restaurant.find(query)
-      .sort({ [sortOption]: 1 })
+      .sort(sort)
       .skip(skip)
       .limit(pageSize)
       .lean();

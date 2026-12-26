@@ -2,7 +2,7 @@ import { Request, Response } from "express";
 import Restaurant from "../models/restaurant";
 import cloudinary from "cloudinary";
 import mongoose from "mongoose";
-import Order from "../models/order";
+import Order, { ORDER_STATUSES } from "../models/order";
 
 const getMyRestaurant = async (req: Request, res: Response) => {
   try {
@@ -27,7 +27,11 @@ const createMyRestaurant = async (req: Request, res: Response) => {
         .json({ message: "User restaurant already exists" });
     }
 
-    const imageUrl = await uploadImage(req.file as Express.Multer.File);
+    if (!req.file) {
+      return res.status(400).json({ message: "Restaurant image is required" });
+    }
+
+    const imageUrl = await uploadImage(req.file);
 
     const restaurant = new Restaurant(req.body);
     restaurant.imageUrl = imageUrl;
@@ -62,7 +66,7 @@ const updateMyRestaurant = async (req: Request, res: Response) => {
     restaurant.lastUpdated = new Date();
 
     if (req.file) {
-      const imageUrl = await uploadImage(req.file as Express.Multer.File);
+      const imageUrl = await uploadImage(req.file);
       restaurant.imageUrl = imageUrl;
     }
 
@@ -82,6 +86,7 @@ const getMyRestaurantOrders = async (req: Request, res: Response) => {
     }
 
     const orders = await Order.find({ restaurant: restaurant._id })
+      .sort({ createdAt: -1 })
       .populate("restaurant")
       .populate("user");
 
@@ -96,6 +101,14 @@ const updateOrderStatus = async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
     const { status } = req.body;
+
+    if (!ORDER_STATUSES.includes(status)) {
+      return res.status(400).json({ message: "Invalid order status" });
+    }
+
+    if (!mongoose.isValidObjectId(orderId)) {
+      return res.status(404).json({ message: "order not found" });
+    }
 
     const order = await Order.findById(orderId);
     if (!order) {
@@ -124,7 +137,8 @@ const uploadImage = async (file: Express.Multer.File) => {
   const dataURI = `data:${image.mimetype};base64,${base64Image}`;
 
   const uploadResponse = await cloudinary.v2.uploader.upload(dataURI);
-  return uploadResponse.url;
+  // The https URL: browsers block or warn on http images on an https page.
+  return uploadResponse.secure_url;
 };
 
 export default {

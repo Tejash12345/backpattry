@@ -17,14 +17,22 @@ const getCurrentUser = async (req: Request, res: Response) => {
 
 const createCurrentUser = async (req: Request, res: Response) => {
   try {
-    const { auth0Id } = req.body;
+    // Take the id from the verified token, never from the request body, so a
+    // caller cannot create a record for somebody else's login.
+    const auth0Id = req.auth?.payload.sub;
+    const { email } = req.body;
+
+    if (!auth0Id || typeof email !== "string" || !email) {
+      return res.status(400).json({ message: "Email is required" });
+    }
+
     const existingUser = await User.findOne({ auth0Id });
 
     if (existingUser) {
-      return res.status(200).send();
+      return res.status(200).json(existingUser);
     }
 
-    const newUser = new User(req.body);
+    const newUser = new User({ auth0Id, email });
     await newUser.save();
 
     res.status(201).json(newUser.toObject());

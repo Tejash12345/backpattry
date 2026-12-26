@@ -1,15 +1,22 @@
 import Stripe from "stripe";
+import mongoose from "mongoose";
 import { Request, Response } from "express";
 import Restaurant, { MenuItemType } from "../models/restaurant";
 import Order from "../models/order";
+import { env, frontendUrl } from "../config/env";
 
-const STRIPE = new Stripe(process.env.STRIPE_API_KEY as string);
-const FRONTEND_URL = process.env.FRONTEND_URL as string;
-const STRIPE_ENDPOINT_SECRET = process.env.STRIPE_WEBHOOK_SECRET as string;
+// new Stripe() throws without a key, so create the client on first use.
+let stripeClient: Stripe | undefined;
+const getStripe = () => (stripeClient ??= new Stripe(env("STRIPE_API_KEY")));
+
+// The site shows every price in rupees, so that is what customers are charged.
+const currency = () =>
+  (process.env.STRIPE_CURRENCY || "inr").trim().toLowerCase();
 
 const getMyOrders = async (req: Request, res: Response) => {
   try {
     const orders = await Order.find({ user: req.userId })
+      .sort({ createdAt: -1 })
       .populate("restaurant")
       .populate("user");
 
@@ -40,10 +47,10 @@ const stripeWebhookHandler = async (req: Request, res: Response) => {
 
   try {
     const sig = req.headers["stripe-signature"];
-    event = STRIPE.webhooks.constructEvent(
+    event = getStripe().webhooks.constructEvent(
       req.body,
       sig as string,
-      STRIPE_ENDPOINT_SECRET
+      env("STRIPE_WEBHOOK_SECRET")
     );
   } catch (error: any) {
     console.log(error);
@@ -51,16 +58,29 @@ const stripeWebhookHandler = async (req: Request, res: Response) => {
   }
 
   if (event.type === "checkout.session.completed") {
-    const order = await Order.findById(event.data.object.metadata?.orderId);
+    try {
+      const orderId = event.data.object.metadata?.orderId;
+      const order = mongoose.isValidObjectId(orderId)
+        ? await Order.findById(orderId)
+        : null;
 
-    if (!order) {
-      return res.status(404).json({ message: "Order not found" });
+      if (!order) {
+        return res.status(404).json({ message: "Order not found" });
+      }
+
+      order.totalAmount = event.data.object.amount_total;
+      // Stripe can deliver an event more than once; do not move an order the
+      // restaurant has already progressed back to "paid".
+      if (order.status === "placed") {
+        order.status = "paid";
+      }
+
+      await order.save();
+    } catch (error) {
+      console.log(error);
+      // A 5xx makes Stripe retry the event.
+      return res.status(500).json({ message: "Unable to update order" });
     }
-
-    order.totalAmount = event.data.object.amount_total;
-    order.status = "paid";
-
-    await order.save();
   }
 
   res.status(200).send();
@@ -70,12 +90,40 @@ const createCheckoutSession = async (req: Request, res: Response) => {
   try {
     const checkoutSessionRequest: CheckoutSessionRequest = req.body;
 
-    const restaurant = await Restaurant.findById(
+    const { cartItems } = checkoutSessionRequest;
+
+    if (
+      !Array.isArray(cartItems) ||
+      cartItems.length === 0 ||
+      !cartItems.every((item) => /^[1-9]\d*$/.test(String(item?.quantity)))
+    ) {
+      return res
+        .status(400)
+        .json({ message: "Cart must contain items with a valid quantity" });
+    }
+
+    const restaurant = mongoose.isValidObjectId(
       checkoutSessionRequest.restaurantId
-    );
+    )
+      ? await Restaurant.findById(checkoutSessionRequest.restaurantId)
+      : null;
 
     if (!restaurant) {
-      throw new Error("Restaurant not found");
+      return res.status(404).json({ message: "Restaurant not found" });
+    }
+
+    const missingItem = cartItems.find(
+      (cartItem) =>
+        !restaurant.menuItems.some(
+          (item) => item._id.toString() === String(cartItem.menuItemId)
+        )
+    );
+
+    if (missingItem) {
+      return res.status(400).json({
+        message:
+          "An item in your cart is no longer on the menu. Please remove it and try again.",
+      });
     }
 
     const newOrder = new Order({
@@ -83,9 +131,15 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       user: req.userId,
       status: "placed",
       deliveryDetails: checkoutSessionRequest.deliveryDetails,
-      cartItems: checkoutSessionRequest.cartItems,
+      cartItems,
       createdAt: new Date(),
     });
+
+    // Catch missing delivery details before a Stripe session exists for them.
+    const invalid = newOrder.validateSync();
+    if (invalid) {
+      return res.status(400).json({ message: invalid.message });
+    }
 
     const lineItems = createLineItems(
       checkoutSessionRequest,
@@ -107,7 +161,7 @@ const createCheckoutSession = async (req: Request, res: Response) => {
     res.json({ url: session.url });
   } catch (error: any) {
     console.log(error);
-    res.status(500).json({ message: error.raw.message });
+    res.status(500).json({ message: error?.raw?.message || "Unable to create checkout session" });
   }
 };
 
@@ -126,8 +180,9 @@ const createLineItems = (
 
     const line_item: Stripe.Checkout.SessionCreateParams.LineItem = {
       price_data: {
-        currency: "gbp",
-        unit_amount: menuItem.price,
+        currency: currency(),
+        // Older records can hold fractions, which Stripe rejects.
+        unit_amount: Math.round(menuItem.price),
         product_data: {
           name: menuItem.name,
         },
@@ -147,7 +202,7 @@ const createSession = async (
   deliveryPrice: number,
   restaurantId: string
 ) => {
-  const sessionData = await STRIPE.checkout.sessions.create({
+  const sessionData = await getStripe().checkout.sessions.create({
     line_items: lineItems,
     shipping_options: [
       {
@@ -155,8 +210,8 @@ const createSession = async (
           display_name: "Delivery",
           type: "fixed_amount",
           fixed_amount: {
-            amount: deliveryPrice,
-            currency: "gbp",
+            amount: Math.round(deliveryPrice),
+            currency: currency(),
           },
         },
       },
@@ -166,8 +221,8 @@ const createSession = async (
       orderId,
       restaurantId,
     },
-    success_url: `${FRONTEND_URL}/order-status?success=true`,
-    cancel_url: `${FRONTEND_URL}/detail/${restaurantId}?cancelled=true`,
+    success_url: `${frontendUrl()}/order-status?success=true`,
+    cancel_url: `${frontendUrl()}/detail/${restaurantId}?cancelled=true`,
   });
 
   return sessionData;

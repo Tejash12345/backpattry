@@ -1,5 +1,13 @@
 import mongoose from "mongoose";
 
+export const ORDER_STATUSES = [
+  "placed",
+  "paid",
+  "inProgress",
+  "outForDelivery",
+  "delivered",
+];
+
 const orderSchema = new mongoose.Schema({
   restaurant: { type: mongoose.Schema.Types.ObjectId, ref: "Restaurant" },
   user: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
@@ -19,7 +27,7 @@ const orderSchema = new mongoose.Schema({
   totalAmount: Number,
   status: {
     type: String,
-    enum: ["placed", "paid", "inProgress", "outForDelivery", "delivered"],
+    enum: ORDER_STATUSES,
   },
   createdAt: { type: Date, default: Date.now },
 });

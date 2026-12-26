@@ -1,6 +1,10 @@
 import { body, validationResult } from "express-validator";
 import { Request, Response, NextFunction } from "express";
 
+// Prices are stored in the smallest currency unit and Stripe only accepts
+// integers, so clear float noise such as 110.00000000000001.
+const toWholeUnits = (value: string) => Math.round(Number(value));
+
 const handleValidationErrors = async (
   req: Request,
   res: Response,
@@ -30,7 +34,8 @@ export const validateMyRestaurantRequest = [
   body("country").notEmpty().withMessage("Country is required"),
   body("deliveryPrice")
     .isFloat({ min: 0 })
-    .withMessage("Delivery price must be a positive number"),
+    .withMessage("Delivery price must be a positive number")
+    .customSanitizer(toWholeUnits),
   body("estimatedDeliveryTime")
     .isInt({ min: 0 })
     .withMessage("Estimated delivery time must be a postivie integar"),
@@ -44,6 +49,7 @@ export const validateMyRestaurantRequest = [
   body("menuItems.*.name").notEmpty().withMessage("Menu item name is required"),
   body("menuItems.*.price")
     .isFloat({ min: 0 })
-    .withMessage("Menu item price is required and must be a postive number"),
+    .withMessage("Menu item price is required and must be a postive number")
+    .customSanitizer(toWholeUnits),
   handleValidationErrors,
 ];
