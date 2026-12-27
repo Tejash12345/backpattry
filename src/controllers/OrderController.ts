@@ -32,6 +32,7 @@ type CheckoutSessionRequest = {
     menuItemId: string;
     name: string;
     quantity: string;
+    shownPrice?: number;
   }[];
   deliveryDetails: {
     email: string;
@@ -40,6 +41,7 @@ type CheckoutSessionRequest = {
     city: string;
   };
   restaurantId: string;
+  shownDeliveryPrice?: number;
 };
 
 type OrderedItem = {
@@ -107,7 +109,7 @@ const createCheckoutSession = async (req: Request, res: Response) => {
   try {
     const checkoutSessionRequest: CheckoutSessionRequest = req.body;
 
-    const { cartItems } = checkoutSessionRequest;
+    const { cartItems, shownDeliveryPrice } = checkoutSessionRequest;
 
     if (
       !Array.isArray(cartItems) ||
@@ -141,11 +143,29 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       if (!menuItem) {
         return res.status(400).json({
           message:
-            "An item in your cart is no longer on the menu. Please remove it and try again.",
+            "An item in your cart is no longer on the menu. Check your cart and try again.",
         });
       }
 
       orderedItems.push({ menuItem, quantity: Number(cartItem.quantity) });
+    }
+
+    // The prices the customer saw are only compared, never charged. A page opened
+    // before the site sent them does not have them.
+    const isPriceChanged =
+      cartItems.some(
+        ({ shownPrice }, index) =>
+          shownPrice !== undefined &&
+          shownPrice !== orderedItems[index].menuItem.price
+      ) ||
+      (shownDeliveryPrice !== undefined &&
+        shownDeliveryPrice !== restaurant.deliveryPrice);
+
+    if (isPriceChanged) {
+      return res.status(409).json({
+        message:
+          "A price has changed since you opened this menu. Check the new total and try again.",
+      });
     }
 
     const createdAt = new Date();

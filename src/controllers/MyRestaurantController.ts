@@ -130,6 +130,12 @@ const updateOrderStatus = async (req: Request, res: Response) => {
       return res.status(401).send();
     }
 
+    // totalAmount is only set by Stripe, and the site tells the customer of a "placed"
+    // order that nothing was charged.
+    if (status === "placed" && order.totalAmount != null) {
+      return res.status(400).json({ message: "This order is already paid" });
+    }
+
     if (order.status !== status) {
       order.status = status;
       order.statusHistory.push({ status, at: new Date() });
