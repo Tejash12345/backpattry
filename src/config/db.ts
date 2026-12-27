@@ -10,7 +10,7 @@ const dbOptions = (uri: string) =>
 // Kept for the lifetime of the function instance so warm requests share a pool.
 let connection: Promise<typeof mongoose> | null = null;
 
-const connectToDatabase = () => {
+export const connectToDatabase = () => {
   if (!connection) {
     const uri = env("MONGODB_CONNECTION_STRING");
     connection = mongoose
