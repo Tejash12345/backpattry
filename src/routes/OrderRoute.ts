@@ -18,6 +18,14 @@ router.post(
 );
 
 router.post(
+  "/checkout/confirm",
+  jwtCheck,
+  jwtParse,
+  requireEnv("STRIPE_API_KEY"),
+  OrderController.confirmPayment
+);
+
+router.post(
   "/checkout/webhook",
   requireEnv("STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET"),
   OrderController.stripeWebhookHandler

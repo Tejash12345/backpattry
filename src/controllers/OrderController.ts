@@ -49,6 +49,32 @@ type OrderedItem = {
   quantity: number;
 };
 
+// Both the webhook and the customer's return from Stripe land here, often at the same
+// moment, so each step is a single database update. Returns false without an order.
+const markOrderPaid = async (session: Stripe.Checkout.Session) => {
+  const orderId = session.metadata?.orderId;
+  if (!mongoose.isValidObjectId(orderId)) {
+    return false;
+  }
+
+  const { matchedCount } = await Order.updateOne(
+    { _id: orderId },
+    { $set: { totalAmount: session.amount_total } }
+  );
+
+  // Stripe can report a payment more than once; do not move an order the
+  // restaurant has already progressed back to "paid".
+  await Order.updateOne(
+    { _id: orderId, status: "placed" },
+    {
+      $set: { status: "paid" },
+      $push: { statusHistory: { status: "paid", at: new Date() } },
+    }
+  );
+
+  return matchedCount > 0;
+};
+
 const stripeWebhookHandler = async (req: Request, res: Response) => {
   let event;
 
@@ -77,24 +103,9 @@ const stripeWebhookHandler = async (req: Request, res: Response) => {
     }
 
     try {
-      const orderId = session.metadata?.orderId;
-      const order = mongoose.isValidObjectId(orderId)
-        ? await Order.findById(orderId)
-        : null;
-
-      if (!order) {
+      if (!(await markOrderPaid(session))) {
         return res.status(404).json({ message: "Order not found" });
       }
-
-      order.totalAmount = session.amount_total;
-      // Stripe can deliver an event more than once; do not move an order the
-      // restaurant has already progressed back to "paid".
-      if (order.status === "placed") {
-        order.status = "paid";
-        order.statusHistory.push({ status: "paid", at: new Date() });
-      }
-
-      await order.save();
     } catch (error) {
       console.log(error);
       // A 5xx makes Stripe retry the event.
@@ -103,6 +114,41 @@ const stripeWebhookHandler = async (req: Request, res: Response) => {
   }
 
   res.status(200).send();
+};
+
+// Called when Stripe sends the customer back, so the order does not have to wait for the
+// webhook. The answer comes from Stripe, never from the browser.
+const confirmPayment = async (req: Request, res: Response) => {
+  try {
+    const { sessionId } = req.body;
+
+    if (typeof sessionId !== "string" || !/^cs_\w{1,200}$/.test(sessionId)) {
+      return res.status(400).json({ message: "Invalid payment reference" });
+    }
+
+    const session = await getStripe().checkout.sessions.retrieve(sessionId);
+    const orderId = session.metadata?.orderId;
+
+    if (
+      !mongoose.isValidObjectId(orderId) ||
+      !(await Order.exists({ _id: orderId, user: req.userId }))
+    ) {
+      return res.status(404).json({ message: "Order not found" });
+    }
+
+    const isPaid = session.payment_status !== "unpaid";
+    if (isPaid) {
+      await markOrderPaid(session);
+    }
+
+    res.json({ isPaid });
+  } catch (error: any) {
+    if (error?.code === "resource_missing") {
+      return res.status(404).json({ message: "Order not found" });
+    }
+    console.log(error);
+    res.status(500).json({ message: "Unable to confirm the payment" });
+  }
 };
 
 const createCheckoutSession = async (req: Request, res: Response) => {
@@ -259,7 +305,7 @@ const createSession = async (
       orderId,
       restaurantId,
     },
-    success_url: `${frontendUrl()}/order-status?success=true&restaurantId=${restaurantId}`,
+    success_url: `${frontendUrl()}/order-status?success=true&restaurantId=${restaurantId}&session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${frontendUrl()}/detail/${restaurantId}?cancelled=true`,
   });
 
@@ -269,5 +315,6 @@ const createSession = async (
 export default {
   getMyOrders,
   createCheckoutSession,
+  confirmPayment,
   stripeWebhookHandler,
 };
